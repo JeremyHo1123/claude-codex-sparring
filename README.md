@@ -92,6 +92,7 @@ sequenceDiagram
 | **File writes** | Round 1 uses `--sandbox read-only`; later rounds use `-c sandbox_mode="read-only"` (`resume` does not accept `--sandbox`) | Codex is an advisor, not an editor |
 | **The log** | Written only by the script; Codex's answer is collected from stdout | Letting Codex write the log would require write access, and write access is granted for the whole working folder |
 | **External tools** | Adds `--ignore-user-config` by default, so no MCP servers, plugins, or notify program load. The model, reasoning effort, and Windows sandbox mode are read from your config and passed explicitly | The sandbox restricts files and network, not MCP tools such as browser control |
+| **Project rules** | In isolated mode, also passes `-c project_doc_max_bytes=65536`, so Codex reads up to 64 KiB of the project's `AGENTS.md` | Codex's default limit is 32 KiB and silently drops the rest; a limit set in `config.toml` does not apply in isolated mode |
 | **Passing the prompt** | The prompt goes through stdin; on Windows, `node codex.js` is called directly instead of `codex.cmd` | Avoids cmd.exe rewriting quotes and any command-line length limit |
 | **Concurrency** | One lock file per log | Prevents two rounds from running on the same discussion |
 | **Secrets** | The skill tells Claude to search for `.env`, `*.pem`, `*.key`, and similar files first and ask you before starting | Anything Codex reads is sent to OpenAI |

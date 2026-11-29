@@ -59,6 +59,7 @@ Run `start`. The default is **isolated mode** (`--ignore-user-config`):
 
 - **Not loaded:** MCP servers, plugins, and the notify program from the Codex config. The sandbox restricts file writes and network access, but not MCP tools or plugins (browser control, for example), and a read-only sparring partner should not have them.
 - **Still applied:** the model, reasoning effort, and Windows sandbox mode from the config. The script reads them and passes them explicitly.
+- **Raised:** the size limit for the project's `AGENTS.md`, from Codex's default 32 KiB to 64 KiB, so long project rules are not cut off.
 
 Add `--use-user-config` only when the user explicitly wants Codex to have those tools.
 

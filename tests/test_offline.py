@@ -78,6 +78,8 @@ class OfflineFlowTest(unittest.TestCase):
         self.assertIn('sandbox_mode="read-only"', argv)
         self.assertNotIn("--sandbox", argv)
         self.assertNotIn("--cd", argv)
+        for argv in (self.fake_argv(1), self.fake_argv(2)):   # the AGENTS.md size limit, new thread and resume
+            self.assertEqual(argv[argv.index("project_doc_max_bytes=65536") - 1], "-c")
 
         text = self.log.read_text(encoding="utf-8")
         for heading in ("## Round 1 · Claude", "## Round 1 · Codex", "## Round 2 · Claude", "## Round 2 · Codex"):
@@ -149,6 +151,7 @@ class OfflineFlowTest(unittest.TestCase):
         self.start("--use-user-config")
         self.ask()
         self.assertNotIn("--ignore-user-config", self.fake_argv(1))
+        self.assertNotIn("project_doc_max_bytes=65536", self.fake_argv(1))   # the user's config decides
 
     def test_note_and_status(self):
         self.start()

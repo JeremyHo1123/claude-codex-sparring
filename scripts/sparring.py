@@ -223,6 +223,11 @@ def effective_settings(state: Dict[str, Any]) -> Dict[str, Optional[str]]:
     }
 
 
+# Codex reads at most this many bytes of the project's AGENTS.md; its default (32 KiB) silently drops the rest.
+# Isolated mode skips config.toml, where this limit would otherwise be set, so it is passed with -c.
+PROJECT_DOC_MAX_BYTES = 65536
+
+
 def build_argv(codex: List[str], state: Dict[str, Any]) -> List[str]:
     argv = list(codex) + ["exec"]
     if state.get("thread_id"):
@@ -240,6 +245,7 @@ def build_argv(codex: List[str], state: Dict[str, Any]) -> List[str]:
         settings = effective_settings(state)
         model, effort = settings["model"], settings["effort"]
         argv.append("--ignore-user-config")
+        argv += ["-c", f"project_doc_max_bytes={PROJECT_DOC_MAX_BYTES}"]
         if os.name == "nt" and settings["windows_sandbox"]:
             argv += ["-c", f'windows.sandbox="{settings["windows_sandbox"]}"']
 
