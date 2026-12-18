@@ -54,9 +54,21 @@ class OfflineFlowTest(unittest.TestCase):
     def state(self):
         return json.loads((self.side / "talk.state.json").read_text(encoding="utf-8"))
 
-    def fake_argv(self, round_no):
-        lines = (self.side / f"talk.round-{round_no}.stderr.txt").read_text(encoding="utf-8").splitlines()
+    def fake_argv(self, round_no, stem="talk"):
+        lines = (self.side / f"{stem}.round-{round_no}.stderr.txt").read_text(encoding="utf-8").splitlines()
         return json.loads(lines[0].split("FAKE ARGV: ", 1)[1])
+
+    def write_catalog(self):
+        """A minimal stand-in for Codex's cached model catalog (models_cache.json)."""
+        (self.codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "example-model", "context_window": 272000, "max_context_window": 872000}]}), encoding="utf-8")
+
+    def first_round_argv(self, name, *start_args):
+        """Start a separate discussion `name`, run one round, and return the argv Codex received."""
+        log = self.log.with_name(name)
+        self.run_cli("start", "--log", str(log), "--project", str(self.project), "--topic", "x", *start_args)
+        self.run_cli("ask", "--log", str(log), "--message-file", str(self.turn), "--codex-bin", str(FAKE))
+        return self.fake_argv(1, stem=log.stem)
 
     def test_new_thread_then_resume(self):
         self.start("--effort", "high")
@@ -80,6 +92,8 @@ class OfflineFlowTest(unittest.TestCase):
         self.assertNotIn("--cd", argv)
         for argv in (self.fake_argv(1), self.fake_argv(2)):   # the AGENTS.md size limit, new thread and resume
             self.assertEqual(argv[argv.index("project_doc_max_bytes=65536") - 1], "-c")
+            # No model catalog in this CODEX_HOME, so there is no maximum to pass
+            self.assertFalse([a for a in argv if a.startswith("model_context_window")])
 
         text = self.log.read_text(encoding="utf-8")
         for heading in ("## Round 1 · Claude", "## Round 1 · Codex", "## Round 2 · Claude", "## Round 2 · Codex"):
@@ -146,6 +160,39 @@ class OfflineFlowTest(unittest.TestCase):
         self.assertIn('model_reasoning_effort="medium"', argv)
         if os.name == "nt":
             self.assertIn('windows.sandbox="elevated"', argv)
+
+    def test_context_window_defaults_to_model_max(self):
+        self.write_catalog()
+        self.start("--model", "example-model")
+        self.ask()
+        self.ask()
+        for round_no in (1, 2):   # new thread and resume alike
+            argv = self.fake_argv(round_no)
+            self.assertEqual(argv[argv.index("model_context_window=872000") - 1], "-c")
+        self.assertIn("| Context window | `872,000` tokens (the model's maximum) |",
+                      self.log.read_text(encoding="utf-8"))
+        self.assertIn("872,000 tokens", self.run_cli("status", "--log", str(self.log)).stdout)
+
+    def test_context_window_options(self):
+        self.write_catalog()
+
+        def windows(argv):
+            return [a for a in argv if a.startswith("model_context_window")]
+
+        self.assertEqual(windows(self.first_round_argv("a.md", "--model", "example-model", "--context-window", "500000")),
+                         ["model_context_window=500000"])
+        self.assertEqual(windows(self.first_round_argv("b.md", "--model", "example-model", "--context-window", "default")), [])
+        self.assertEqual(windows(self.first_round_argv("c.md", "--model", "unknown-model")), [])   # not in the catalog
+        self.assertEqual(windows(self.first_round_argv("d.md", "--model", "example-model", "--use-user-config")), [])
+        self.assertEqual(windows(self.first_round_argv("e.md", "--model", "example-model", "--use-user-config",
+                                                       "--context-window", "MAX")), ["model_context_window=872000"])
+        bad_log = self.log.with_name("bad.md")
+        for bad in ("900000", "0", "-5", "lots", "1e6", "5 00"):   # above the catalog's maximum, or not a count
+            proc = self.run_cli("start", "--log", str(bad_log), "--project", str(self.project), "--topic", "x",
+                                "--model", "example-model", f"--context-window={bad}", check=False)
+            self.assertEqual(proc.returncode, 1, bad)
+            self.assertIn("--context-window", proc.stderr)
+            self.assertFalse(bad_log.exists())
 
     def test_use_user_config_skips_isolation(self):
         self.start("--use-user-config")

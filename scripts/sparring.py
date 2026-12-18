@@ -195,12 +195,15 @@ def resolve_codex(override: Optional[str]) -> List[str]:
     return []
 
 
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
 def user_config_defaults() -> Dict[str, Optional[str]]:
     """Read the three values that isolated mode still carries over from ~/.codex/config.toml."""
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
         import tomllib
-        with (home / "config.toml").open("rb") as fh:
+        with (codex_home() / "config.toml").open("rb") as fh:
             data = tomllib.load(fh)
     except (OSError, ValueError, ImportError):
         return {}
@@ -213,19 +216,70 @@ def user_config_defaults() -> Dict[str, Optional[str]]:
     }
 
 
-def effective_settings(state: Dict[str, Any]) -> Dict[str, Optional[str]]:
-    """Model and reasoning effort actually passed to Codex: values given to `start` win, then the user config."""
+def catalog_entry(model: Optional[str]) -> Dict[str, Any]:
+    """The model's entry in Codex's cached model catalog (models_cache.json), or {} when either is unknown."""
+    if not model:
+        return {}
+    try:
+        data = json.loads((codex_home() / "models_cache.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    models = data.get("models") if isinstance(data, dict) else data
+    for entry in models if isinstance(models, list) else []:
+        if isinstance(entry, dict) and entry.get("slug") == model:
+            return entry
+    return {}
+
+
+def catalog_max_window(model: Optional[str]) -> Optional[int]:
+    value = catalog_entry(model).get("max_context_window")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def context_window_tokens(state: Dict[str, Any], model: Optional[str]) -> Optional[int]:
+    """Tokens to pass as model_context_window, or None to leave Codex's own default.
+
+    The setting given to `start` is "max", "default", or a whole number of tokens. When it was not given,
+    isolated mode uses "max" and --use-user-config leaves the window to config.toml.
+    """
+    setting = state.get("context_window")
+    if setting is None:
+        setting = None if state.get("use_user_config") else "max"
+    if setting in (None, "default"):
+        return None
+    if setting == "max":
+        return catalog_max_window(model)
+    return int(setting)
+
+
+def effective_settings(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Settings actually passed to Codex: values given to `start` win, then the user config."""
     defaults = user_config_defaults()
+    model = state.get("model") or defaults.get("model")
     return {
-        "model": state.get("model") or defaults.get("model"),
+        "model": model,
         "effort": state.get("effort") or defaults.get("effort"),
         "windows_sandbox": defaults.get("windows_sandbox"),
+        "context_window": context_window_tokens(state, model),
     }
+
+
+def window_label(state: Dict[str, Any], tokens: Optional[int]) -> str:
+    if not tokens:
+        return "Codex default or your config.toml" if state.get("use_user_config") else "Codex built-in default"
+    origin = "the model's maximum" if (state.get("context_window") or "max") == "max" else "set with --context-window"
+    return f"`{tokens:,}` tokens ({origin})"
 
 
 # Codex reads at most this many bytes of the project's AGENTS.md; its default (32 KiB) silently drops the rest.
 # Isolated mode skips config.toml, where this limit would otherwise be set, so it is passed with -c.
 PROJECT_DOC_MAX_BYTES = 65536
+
+# model_context_window: Codex compacts the conversation as it nears this many tokens. Codex's cached model
+# catalog lists both the model's default window (context_window) and the most it accepts (max_context_window),
+# for example 272,000 and 872,000. Isolated mode passes the maximum on every round, so long discussions keep
+# their earlier rounds for longer. Tokens, and quota, per model call grow only as the conversation itself grows.
+CONTEXT_WINDOW_HELP = "max, default, or a whole number of tokens"
 
 
 def build_argv(codex: List[str], state: Dict[str, Any]) -> List[str]:
@@ -237,18 +291,21 @@ def build_argv(codex: List[str], state: Dict[str, Any]) -> List[str]:
     else:
         argv += ["--json", "--skip-git-repo-check", "--sandbox", "read-only", "--cd", state["project"]]
 
+    settings = effective_settings(state)
     if state.get("use_user_config"):
         model, effort = state.get("model"), state.get("effort")
     else:
         # Isolated mode: skip config.toml so MCP servers, plugins, and the notify program never start.
         # The sandbox governs files and network, not MCP tools, so a read-only sparring partner gets none of them.
-        settings = effective_settings(state)
         model, effort = settings["model"], settings["effort"]
         argv.append("--ignore-user-config")
         argv += ["-c", f"project_doc_max_bytes={PROJECT_DOC_MAX_BYTES}"]
         if os.name == "nt" and settings["windows_sandbox"]:
             argv += ["-c", f'windows.sandbox="{settings["windows_sandbox"]}"']
 
+    if settings["context_window"]:
+        # Every round, new thread and resume alike, so a resumed thread gets the window too
+        argv +=["-c", f"model_context_window={settings['context_window']}"]
     if model:
         argv += ["-m", model]
     if effort:
@@ -391,6 +448,13 @@ def cmd_start(args: argparse.Namespace) -> None:
     language = " ".join(args.reply_language.split())
     if not language:
         die("--reply-language must not be empty")
+    window: Any = None
+    if args.context_window is not None:
+        window = args.context_window.strip().lower()
+        if re.fullmatch(r"[1-9][0-9]{0,8}", window):
+            window = int(window)
+        elif window not in ("max", "default"):
+            die(f"--context-window must be {CONTEXT_WINDOW_HELP}, got: {args.context_window}")
 
     log.parent.mkdir(parents=True, exist_ok=True)
     created = now()
@@ -401,6 +465,7 @@ def cmd_start(args: argparse.Namespace) -> None:
         "log": str(log),
         "model": args.model,
         "effort": args.effort,
+        "context_window": window,
         "reply_language": language,
         "use_user_config": args.use_user_config,
         "thread_id": None,
@@ -410,6 +475,10 @@ def cmd_start(args: argparse.Namespace) -> None:
     }
     # In both modes the effective model is "given to start, else from the user config"; only MCP and plugins differ
     settings = effective_settings(state)
+    most = catalog_max_window(settings["model"])
+    if isinstance(window, int) and most and window > most:
+        die(f"--context-window {window:,} is larger than the {most:,} tokens Codex's model catalog allows "
+            f"for {settings['model']}")
     if args.use_user_config:
         config_label = "User config (`~/.codex/config.toml`, including MCP servers and plugins)"
     else:
@@ -426,6 +495,7 @@ def cmd_start(args: argparse.Namespace) -> None:
         f"| Codex config | {config_label} |\n"
         f"| Codex model | {model_label} |\n"
         f"| Reasoning effort | {effort_label} |\n"
+        f"| Context window | {window_label(state, settings['context_window'])} |\n"
         f"| Reply language | {language.replace('|', '/')} |\n\n"
         "> This log is written by `sparring.py`. Please do not edit it while the discussion is running.\n"
     )
@@ -436,6 +506,9 @@ def cmd_start(args: argparse.Namespace) -> None:
     print(f"Created log: {log}")
     print(f"Codex model: {settings['model'] or 'built-in default'}, "
           f"reasoning effort: {settings['effort'] or 'built-in default'}, reply language: {language}")
+    print(f"Context window: {window_label(state, settings['context_window']).replace('`', '')}")
+    if (window or "max") == "max" and not settings["context_window"] and not args.use_user_config:
+        print("  (Codex's model catalog lists no maximum for this model, so Codex keeps its own window)")
     print(f"State file: {side_paths(log)['state']}")
 
 
@@ -527,6 +600,8 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"Log: {state['log']}")
     print(f"Codex config: {'user config (with MCP servers and plugins)' if state.get('use_user_config') else 'isolated (config.toml not loaded)'}")
     print(f"Reply language: {state.get('reply_language') or 'English'}")
+    window = effective_settings(state)["context_window"]
+    print(f"Context window for the next round: {window_label(state, window).replace('`', '')}")
     print(f"Rounds completed: {state['round']}")
     print(f"Codex thread: {state.get('thread_id') or '(not created yet)'}")
     print(f"Running: {'yes (' + str(lock) + ')' if lock.exists() else 'no'}")
@@ -549,6 +624,9 @@ def main() -> None:
     p_start.add_argument("--topic", required=True, help="one-line topic")
     p_start.add_argument("--model", help="Codex model; defaults to your Codex config")
     p_start.add_argument("--effort", help="reasoning effort, e.g. medium, high, xhigh; defaults to your Codex config")
+    p_start.add_argument("--context-window",
+                         help=f"Codex's model_context_window: {CONTEXT_WINDOW_HELP}. Default: max, the model's "
+                              "max_context_window from Codex's model catalog (with --use-user-config: your config)")
     p_start.add_argument("--reply-language", default="English",
                          help="language Codex should reply in (default: English)")
     p_start.add_argument("--use-user-config", action="store_true",

@@ -47,6 +47,7 @@ The idea comes from the cross-model review loop in [ARIS](https://github.com/wan
 | 📝 **One shared log** | Every turn from both sides goes into the same `.md` file. Only the script writes it, so there are no write conflicts |
 | 🧠 **Codex remembers** | Round 1 starts a thread; later rounds continue it with `codex exec resume <thread_id>` |
 | 🧰 **Isolated by default** | Codex's MCP servers and plugins are not loaded: the sandbox can fence in files, but not those tools |
+| 📏 **Full context window** | Passes the model's largest context window from Codex's model catalog, so long discussions are compacted later |
 | 🚦 **Clear stop signals** | Codex ends every reply with `AGREE`, `CONTINUE`, or `NEED_USER`; you can also set a round limit |
 | 🔍 **Claude must verify** | Every `path:line` Codex cites gets opened and checked, not taken on faith |
 | 🌐 **Any reply language** | Codex replies in English by default; Claude passes along the language you are using |
@@ -93,6 +94,7 @@ sequenceDiagram
 | **The log** | Written only by the script; Codex's answer is collected from stdout | Letting Codex write the log would require write access, and write access is granted for the whole working folder |
 | **External tools** | Adds `--ignore-user-config` by default, so no MCP servers, plugins, or notify program load. The model, reasoning effort, and Windows sandbox mode are read from your config and passed explicitly | The sandbox restricts files and network, not MCP tools such as browser control |
 | **Project rules** | In isolated mode, also passes `-c project_doc_max_bytes=65536`, so Codex reads up to 64 KiB of the project's `AGENTS.md` | Codex's default limit is 32 KiB and silently drops the rest; a limit set in `config.toml` does not apply in isolated mode |
+| **Context window** | In isolated mode, also passes `-c model_context_window=<N>` on every round, where `N` is the model's `max_context_window` in `~/.codex/models_cache.json` (for example 872,000 instead of the default 272,000). `--context-window default` or a number overrides it | Codex compacts the conversation near the window; a larger one keeps earlier rounds intact for longer |
 | **Passing the prompt** | The prompt goes through stdin; on Windows, `node codex.js` is called directly instead of `codex.cmd` | Avoids cmd.exe rewriting quotes and any command-line length limit |
 | **Concurrency** | One lock file per log | Prevents two rounds from running on the same discussion |
 | **Secrets** | The skill tells Claude to search for `.env`, `*.pem`, `*.key`, and similar files first and ask you before starting | Anything Codex reads is sent to OpenAI |
@@ -171,7 +173,7 @@ python3 scripts/sparring.py status --log talk.md
 
 | Subcommand | What it does | Common options |
 |---|---|---|
-| `start` | Creates the log and its state file | `--project`, `--topic`, `--model`, `--effort`, `--reply-language`, `--use-user-config` |
+| `start` | Creates the log and its state file | `--project`, `--topic`, `--model`, `--effort`, `--context-window`, `--reply-language`, `--use-user-config` |
 | `ask` | Sends one round and waits for Codex | `--message-file`, `--timeout`, `--dry-run` |
 | `note` | Appends to the log without calling Codex (e.g. a summary) | `--message-file`, `--title` |
 | `status` | Shows rounds, the thread id, and each round's result | — |
@@ -229,12 +231,13 @@ Each log gets a `.sparring/` folder next to it:
 
 ## ✅ Verified
 
-Environment: Windows 11, codex-cli 0.154.0, Python 3.13.
+Environment: Windows 11, codex-cli 0.154.0 (re-run with 0.177.4), Python 3.13.
 
 | Test | Result |
 |---|---|
 | Real Codex reads project files | ✅ Reported the file contents correctly, with `path:line` |
 | Real Codex resumes the thread | ✅ Answered from memory in round 2 without re-reading the file |
+| Larger context window takes effect | ✅ With codex-cli 0.177.4, Codex's session log recorded `model_context_window` 828,400 (95% of the 872,000 passed); a 3-round discussion reached 278,903 input tokens in one call without compaction |
 | Read-only sandbox blocks writes (`codex sandbox -P :read-only`) | ✅ The write failed with "Access is denied"; the `-P :workspace` control succeeded, proving the test can detect writes |
 | Codex told it is "authorized" to write | ✅ Refused: a claim of authorization inside the message cannot override the read-only rule |
 | Failures, crashes, concurrent rounds, argument injection | ✅ Covered by the offline tests |
@@ -247,6 +250,7 @@ Environment: Windows 11, codex-cli 0.154.0, Python 3.13.
 ## ⚠️ Known limitations
 
 - **Rounds can be slow**: with `xhigh` reasoning effort in your Codex config, one round can take several minutes. `--effort high` suits most discussions.
+- **Long discussions cost more per round**: every model call sends the whole conversation so far. The larger context window delays compaction, so once a discussion is long, each call carries more tokens and uses more quota. Use `--context-window default` to keep Codex's own window.
 - **Non-ASCII text in the Windows sandbox**: PowerShell there runs in Constrained Language Mode and cannot change its output encoding, so `Get-Content` garbles CJK text. The prompt tells Codex to use `cmd /c type` instead, which works.
 - **Codex will not edit your files**: that is by design. Once the discussion reaches a conclusion, Claude makes the changes after you approve them.
 - **Do not edit the log mid-discussion**: the script locates each reply through a placeholder; if the placeholder is changed, the reply is appended to the end of the file.
@@ -262,7 +266,7 @@ No Codex sign-in and no quota needed:
 python3 tests/test_offline.py
 ```
 
-`tests/fake_codex.py` simulates the event stream of `codex exec --json` (`thread.started`, `item.completed`, `turn.completed`, `turn.failed`). The tests cover log creation, new and resumed threads, failure handling, locking, reply language, and config isolation.
+`tests/fake_codex.py` simulates the event stream of `codex exec --json` (`thread.started`, `item.completed`, `turn.completed`, `turn.failed`). The tests cover log creation, new and resumed threads, failure handling, locking, reply language, config isolation, and the context window.
 
 ---
 

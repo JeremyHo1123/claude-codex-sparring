@@ -1,7 +1,7 @@
 ---
 name: sparring
 description: Let Claude Code and OpenAI Codex debate a technical question about the current project. Codex runs in a read-only sandbox, explores the whole project on its own, and never edits files; both sides' turns go into one Markdown log the user can watch live. Use when the user asks to "spar with Codex", "discuss this with Codex", "get Codex's opinion", "have Codex review or check this", "get a second opinion from Codex", or runs /sparring, in any language. Every round spends the user's ChatGPT/Codex quota, so start only on an explicit request and never decide on your own to consult Codex.
-compatibility: Requires the Codex CLI (npm install -g @openai/codex, signed in with codex login), Node.js, and Python 3.11+ (uses the built-in tomllib). Tested on Windows 11 with codex-cli 0.154.0; macOS and Linux are untested.
+compatibility: Requires the Codex CLI (npm install -g @openai/codex, signed in with codex login), Node.js, and Python 3.11+ (uses the built-in tomllib). Tested on Windows 11 with codex-cli 0.154.0 and 0.177.4; macOS and Linux are untested.
 user-invocable: true
 argument-hint: "[topic] [— project: folder] [— rounds: max rounds] [— effort: reasoning effort] [— language: reply language]"
 ---
@@ -25,7 +25,7 @@ Roles:
 PY=python3   # on Windows usually python or py; if python opens the Microsoft Store stub, use the interpreter's full path
 SPAR="<SKILL_DIR>/scripts/sparring.py"
 
-"$PY" "$SPAR" start  --log "<log.md>" --project "<project folder>" --topic "<one-line topic>" [--effort high] [--reply-language "<language>"]
+"$PY" "$SPAR" start  --log "<log.md>" --project "<project folder>" --topic "<one-line topic>" [--model <model>] [--effort high] [--context-window max] [--reply-language "<language>"]
 "$PY" "$SPAR" ask    --log "<log.md>" --message-file "<this-round.md>"
 "$PY" "$SPAR" note   --log "<log.md>" --message-file "<summary.md>" --title "Summary"
 "$PY" "$SPAR" status --log "<log.md>"
@@ -45,6 +45,7 @@ Ask the user only about what is unclear; otherwise use these defaults:
 | Project folder | The current working directory |
 | Max rounds | No limit: keep going until the discussion converges (Codex replies `AGREE` and you agree too). Stop earlier only when a point needs the user's call. If the user gives a limit (`— rounds: N`), stop there |
 | Reasoning effort | Unset: inherited from `~/.codex/config.toml` (`start` prints the effective value). With `xhigh`, one round can take several minutes; `--effort high` suits most discussions |
+| Context window | `max`: the model's `max_context_window` from Codex's cached model catalog (`~/.codex/models_cache.json`), passed on every round. `default` keeps Codex's own window; a number sets it in tokens |
 | Reply language | The language the user is speaking with you, e.g. `--reply-language "Traditional Chinese"`; English when unclear |
 | Log file | `<project>/sparring/YYYY-MM-DD-<kebab-slug>.md`. If the project's CLAUDE.md prescribes an output location, follow it; ask the user when unsure |
 
@@ -60,6 +61,7 @@ Run `start`. The default is **isolated mode** (`--ignore-user-config`):
 - **Not loaded:** MCP servers, plugins, and the notify program from the Codex config. The sandbox restricts file writes and network access, but not MCP tools or plugins (browser control, for example), and a read-only sparring partner should not have them.
 - **Still applied:** the model, reasoning effort, and Windows sandbox mode from the config. The script reads them and passes them explicitly.
 - **Raised:** the size limit for the project's `AGENTS.md`, from Codex's default 32 KiB to 64 KiB, so long project rules are not cut off.
+- **Raised:** the context window (`model_context_window`), to the most the model accepts. Codex compacts the conversation as it nears the window, so a larger window keeps earlier rounds intact for longer. Tokens, and quota, per call grow only as the discussion itself grows. `start` prints the value; with `--use-user-config` the window is left to the config unless `--context-window` is given.
 
 Add `--use-user-config` only when the user explicitly wants Codex to have those tools.
 
@@ -125,7 +127,8 @@ A deadlock is not convergence: when two consecutive rounds repeat the same disag
 - **Do not hand-edit the log during a discussion**: the script locates the reply through a placeholder; if the placeholder is changed, the reply is appended to the end of the file instead.
 - **Paths**: on Windows both `C:/...` and Git Bash style `/c/...` work; the script converts them.
 - **Non-ASCII text in the Windows sandbox**: PowerShell runs in Constrained Language Mode and cannot change its output encoding, so `Get-Content` garbles CJK text (with or without `-Encoding UTF8`). The round-1 prompt tells Codex to use `cmd /c type <file>` instead, which prints UTF-8 correctly (verified).
-- **Reasoning effort values**: `minimal`, `low`, `medium`, `high`, `xhigh` (`xhigh` depends on the model).
+- **Reasoning effort values depend on the model**: Codex's model catalog (`~/.codex/models_cache.json`) lists each model's `supported_reasoning_levels`. Common ones are `low`, `medium`, `high`, and `xhigh`; some models add `max`, `ultra` (deepest reasoning plus automatic delegation to sub-agents, so rounds are slower and use more quota), and `persistent`.
+- **Keep the background compact**: each command output Codex reads is truncated (the catalog's `truncation_policy`, for example 10,000 tokens), so it cannot read a very long file in one go. Put the background Codex needs into the round-1 message and point to exact line ranges for details, instead of asking it to read long documents whole.
 
 ## Maintenance
 
